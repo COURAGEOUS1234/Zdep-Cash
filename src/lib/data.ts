@@ -78,3 +78,18 @@ export async function deleteEntry(id: string): Promise<void> {
   const { error } = await supabase.from(TABLE).delete().eq("id", id);
   if (error) throw error;
 }
+
+/** Bulk insert for CSV imports, 500 rows per request. Returns rows saved. */
+export async function addMany(entries: NewEntry[], onProgress?: (done: number) => void): Promise<Entry[]> {
+  if (DEMO) return entries.map((e) => ({ ...e, id: e.client_id }));
+  const saved: Entry[] = [];
+  for (let i = 0; i < entries.length; i += 500) {
+    const { data, error } = await supabase.from(TABLE)
+      .upsert(entries.slice(i, i + 500), { onConflict: "user_id,client_id", ignoreDuplicates: true })
+      .select(COLS);
+    if (error) throw new Error(`Saved ${saved.length} of ${entries.length}. ${error.message}`);
+    saved.push(...((data ?? []) as Entry[]));
+    onProgress?.(saved.length);
+  }
+  return saved;
+}

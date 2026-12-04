@@ -11,6 +11,7 @@ import { aiChart, aiInsights, type Insights } from "./lib/ai";
 import { demoEntries } from "./lib/demo";
 // Charts load only when Reports or AI is opened, so logging a spend stays fast on 3G.
 const ChartCard = lazy(() => import("./components/ChartCard").then((m) => ({ default: m.ChartCard })));
+const ImportFlow = lazy(() => import("./components/ImportFlow").then((m) => ({ default: m.ImportFlow })));
 
 type Tab = "log" | "reports" | "ai";
 
@@ -117,7 +118,8 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
 
       <main className="content">
         {loading ? <Skeleton /> :
-          tab === "log" ? <LogTab entries={entries} onAdd={onAdd} onDelete={onDelete} /> :
+          tab === "log" ? <LogTab uid={uid} entries={entries} onAdd={onAdd} onDelete={onDelete}
+            onImported={(saved) => { setEntries((xs) => [...saved, ...xs].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at))); flash(`Imported ${saved.length}`); }} /> :
           <Suspense fallback={<Skeleton />}>{tab === "reports" ? <ReportsTab entries={entries} pins={pins} setPins={setPins} /> :
           <AiTab entries={entries} pins={pins} togglePin={togglePin} />}</Suspense>}
       </main>
@@ -135,7 +137,8 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
 }
 
 // ---------------------------------------------------------------- log
-function LogTab({ entries, onAdd, onDelete }: { entries: Entry[]; onAdd: (e: Omit<Entry, "id">) => Promise<void>; onDelete: (e: Entry) => void }) {
+function LogTab({ uid, entries, onAdd, onDelete, onImported }: { uid: string; entries: Entry[]; onAdd: (e: Omit<Entry, "id">) => Promise<void>; onDelete: (e: Entry) => void; onImported: (saved: Entry[]) => void }) {
+  const [importing, setImporting] = useState(false);
   const [kind, setKind] = useState<Kind>("out");
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState(OUT_CATEGORIES[0]);
@@ -176,6 +179,12 @@ function LogTab({ entries, onAdd, onDelete }: { entries: Entry[]; onAdd: (e: Omi
 
   return (
     <>
+      {importing ? (
+        <Suspense fallback={<Skeleton />}>
+          <ImportFlow uid={uid} entries={entries} onImported={onImported} onClose={() => setImporting(false)} />
+        </Suspense>
+      ) : (<>
+      <button className="btn ghost wide" onClick={() => setImporting(true)}>Import CSV</button>
       <form className="card form add" onSubmit={submit}>
         <div className="seg" role="radiogroup" aria-label="Type">
           <button type="button" role="radio" aria-checked={kind === "out"} className={kind === "out" ? "on out" : ""} onClick={() => switchKind("out")}>Spent</button>
@@ -197,6 +206,7 @@ function LogTab({ entries, onAdd, onDelete }: { entries: Entry[]; onAdd: (e: Omi
         {err && <p className="error">{err}</p>}
         <button className={`btn primary ${kind}`} disabled={busy}>{busy ? "Saving…" : kind === "out" ? "Log spending" : "Add cash in"}</button>
       </form>
+      </>)}
 
       <section className="list">
         {!entries.length && <p className="empty">Nothing logged yet. Start with your opening balance under “Cash in”, then log each spend.</p>}

@@ -21,8 +21,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Typecheck + web build
-        run: npm run build
+      - name: Tests, typecheck, web build
+        run: npm test && npm run build
       - name: Guard - no AI provider keys in the bundle
         run: |
           if grep -rlE "sk-ant-[A-Za-z0-9_-]{20,}" dist; then echo "::error::Provider key in bundle"; exit 1; fi
