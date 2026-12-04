@@ -1,10 +1,10 @@
 name: ZDEP Cash APK
 
 # Builds the ZDEP Cash Android test APK (Capacitor wrapper of the web app) and
-# publishes it as the rolling prerelease "zdep-cash-latest" on this repo.
+# publishes it as the rolling prerelease "latest" on this repo.
 on:
   push:
-    branches: [zdep-cash-src]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -43,7 +43,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete zdep-cash-latest --yes --cleanup-tag || true
-          gh release create zdep-cash-latest zdep-cash.apk zdep-cash.apk.sha256 \
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest zdep-cash.apk zdep-cash.apk.sha256 \
             --prerelease --target "${{ github.sha }}" --title "ZDEP Cash (test build)" \
             --notes "Debug-signed test build of ZDEP Cash from commit ${{ github.sha }}. Sign in with your ZDEP account. SHA-256: $(cut -d' ' -f1 zdep-cash.apk.sha256)"

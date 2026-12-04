@@ -1,5 +1,7 @@
 # ZDEP Cash
 
+**Android test build:** https://github.com/COURAGEOUS1234/Zdep-Cash/releases/download/latest/zdep-cash.apk (rebuilt on every push to `main`).
+
 Track the cash you spend from your pocket. Log spends and cash-in, see where it goes, and ask AI for the chart you want.
 
 - **Sign-in:** your ZDEP account (same Supabase project, `jvyyafqclmndtmtosnfk`).
