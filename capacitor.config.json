@@ -1,0 +1,12 @@
+{
+  "appId": "com.gabrielmutseriwa.zdepcash",
+  "appName": "ZDEP Cash",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#0c110f",
+    "adjustMarginsForEdgeToEdge": "auto"
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">ZDEP Cash</string>
+    <string name="title_activity_main">ZDEP Cash</string>
+    <string name="package_name">com.gabrielmutseriwa.zdepcash</string>
+    <string name="custom_url_scheme">com.gabrielmutseriwa.zdepcash</string>
+</resources>
