@@ -30,7 +30,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: android-actions/setup-android@v3
+      # ubuntu-latest ships the Android SDK at $ANDROID_HOME (setup-android@v3 currently fails on 'tools').
+      - run: echo "sdk.dir=$ANDROID_HOME" > android/local.properties
       - run: npx cap sync android
       - name: Assemble debug APK
         run: cd android && chmod +x gradlew && ./gradlew assembleDebug --stacktrace
