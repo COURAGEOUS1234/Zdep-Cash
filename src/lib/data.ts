@@ -73,6 +73,14 @@ export async function flushQueue(uid: string): Promise<number> {
   return q.length;
 }
 
+export type EntryPatch = Partial<Pick<Entry, "kind" | "amount_cents" | "category" | "note" | "occurred_at">>;
+
+export async function updateEntry(id: string, patch: EntryPatch): Promise<Entry> {
+  const { data, error } = await supabase.from(TABLE).update(patch).eq("id", id).select(COLS).single();
+  if (error) throw new Error(/fetch|network/i.test(error.message) ? "You're offline. Edit it again when you have signal." : error.message);
+  return data as Entry;
+}
+
 export async function deleteEntry(id: string): Promise<void> {
   if (DEMO) return;
   const { error } = await supabase.from(TABLE).delete().eq("id", id);

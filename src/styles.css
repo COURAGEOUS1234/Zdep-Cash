@@ -146,3 +146,14 @@ details summary { cursor: pointer; padding: 8px 0; }
 .ellip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .headline { font-size: 17px; font-weight: 700; margin: 0; }
 @media (min-width: 760px) { .stats { grid-template-columns: repeat(4, 1fr); } }
+
+/* search, filters, edit */
+.filters { display: grid; gap: 10px; padding: 12px; }
+.searchrow { position: relative; } .searchrow svg { position: absolute; left: 12px; top: 50%; width: 18px; height: 18px; transform: translateY(-50%); fill: none; stroke: var(--muted); stroke-width: 1.8; stroke-linecap: round; }
+.searchrow input { padding-left: 38px; }
+.frow { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; } .frow input[type=date] { width: 100%; }
+.fsum { margin: -4px 0 0; } .fsum b { color: var(--text); font-family: var(--mono); }
+.itembtn { background: none; border: 0; padding: 0; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; min-height: 32px; }
+.edit { margin-bottom: 6px; border-color: rgba(143,214,166,.35); }
+.link.del { color: var(--danger); margin-left: auto; }
+.icon:disabled { opacity: .25; cursor: default; }

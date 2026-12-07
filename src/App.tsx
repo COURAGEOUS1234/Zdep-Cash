@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react
 import type { Session } from "@supabase/supabase-js";
 import { supabase, DEMO } from "./lib/supabase";
 import {
-  type Entry, type Kind, OUT_CATEGORIES, IN_CATEGORIES, fetchAll, addEntry, flushQueue, deleteEntry, readQueue, uuid,
+  type Entry, type Kind, OUT_CATEGORIES, IN_CATEGORIES, fetchAll, addEntry, flushQueue, deleteEntry, updateEntry, readQueue, uuid, type EntryPatch,
 } from "./lib/data";
 import {
   type ChartSpec, type PeriodPreset, PRESET_LABEL, money, dayKey, resolvePeriod, previousWindow, inWindow,
@@ -98,6 +98,12 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
     try { await deleteEntry(x.id); setEntries((xs) => xs.filter((y) => y.id !== x.id)); flash("Deleted"); }
     catch (e) { flash((e as Error).message); }
   }
+  async function onEdit(x: Entry, patch: EntryPatch) {
+    if (DEMO) { setEntries((xs) => xs.map((y) => (y.id === x.id ? { ...y, ...patch } : y))); return; }
+    const saved = await updateEntry(x.id, patch);
+    setEntries((xs) => xs.map((y) => (y.id === x.id ? saved : y)).sort((a, b) => b.occurred_at.localeCompare(a.occurred_at)));
+    flash("Saved changes");
+  }
   const togglePin = (s: ChartSpec) => setPins((ps) => ps.some((p) => p.title === s.title && JSON.stringify(p) === JSON.stringify(s))
     ? ps.filter((p) => JSON.stringify(p) !== JSON.stringify(s)) : [...ps, s]);
 
@@ -118,7 +124,7 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
 
       <main className="content">
         {loading ? <Skeleton /> :
-          tab === "log" ? <LogTab uid={uid} entries={entries} onAdd={onAdd} onDelete={onDelete}
+          tab === "log" ? <LogTab uid={uid} entries={entries} onAdd={onAdd} onDelete={onDelete} onEdit={onEdit}
             onImported={(saved) => { setEntries((xs) => [...saved, ...xs].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at))); flash(`Imported ${saved.length}`); }} /> :
           <Suspense fallback={<Skeleton />}>{tab === "reports" ? <ReportsTab entries={entries} pins={pins} setPins={setPins} /> :
           <AiTab entries={entries} pins={pins} togglePin={togglePin} />}</Suspense>}
@@ -137,7 +143,7 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
 }
 
 // ---------------------------------------------------------------- log
-function LogTab({ uid, entries, onAdd, onDelete, onImported }: { uid: string; entries: Entry[]; onAdd: (e: Omit<Entry, "id">) => Promise<void>; onDelete: (e: Entry) => void; onImported: (saved: Entry[]) => void }) {
+function LogTab({ uid, entries, onAdd, onDelete, onEdit, onImported }: { uid: string; entries: Entry[]; onAdd: (e: Omit<Entry, "id">) => Promise<void>; onDelete: (e: Entry) => void; onEdit: (e: Entry, p: EntryPatch) => Promise<void>; onImported: (saved: Entry[]) => void }) {
   const [importing, setImporting] = useState(false);
   const [kind, setKind] = useState<Kind>("out");
   const [amount, setAmount] = useState("");
@@ -170,11 +176,19 @@ function LogTab({ uid, entries, onAdd, onDelete, onImported }: { uid: string; en
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
 
+  const [f, setF] = useState<Filters>(NO_FILTERS);
+  const [editing, setEditing] = useState<string | null>(null);
+  const allCats = useMemo(() => [...new Set(entries.map((e) => e.category))].sort(), [entries]);
+  const active = filtersActive(f);
+  const shown = useMemo(() => (active ? applyFilters(entries, f) : entries), [entries, f, active]);
+  const shownOut = useMemo(() => shown.reduce((t, e) => t + (e.kind === "out" ? e.amount_cents : 0), 0), [shown]);
+  const shownIn = useMemo(() => shown.reduce((t, e) => t + (e.kind === "in" ? e.amount_cents : 0), 0), [shown]);
+
   const groups = useMemo(() => {
     const m = new Map<string, Entry[]>();
-    for (const e of entries.slice(0, limit)) { const k = dayKey(new Date(e.occurred_at)); m.set(k, [...(m.get(k) ?? []), e]); }
+    for (const e of shown.slice(0, limit)) { const k = dayKey(new Date(e.occurred_at)); m.set(k, [...(m.get(k) ?? []), e]); }
     return [...m.entries()];
-  }, [entries, limit]);
+  }, [shown, limit]);
   const today = dayKey(new Date()); const yest = dayKey(new Date(Date.now() - 86400000));
 
   return (
@@ -209,6 +223,9 @@ function LogTab({ uid, entries, onAdd, onDelete, onImported }: { uid: string; en
       </>)}
 
       <section className="list">
+        {entries.length > 0 && <FilterBar f={f} setF={(n) => { setF(n); setLimit(40); }} cats={allCats} />}
+        {active && <p className="muted small fsum">{shown.length} {shown.length === 1 ? "entry" : "entries"}{shownOut > 0 && <> · spent <b>{money(shownOut)}</b></>}{shownIn > 0 && <> · cash in <b>{money(shownIn)}</b></>}</p>}
+        {active && !shown.length && <p className="empty">Nothing matches these filters.</p>}
         {!entries.length && <p className="empty">Nothing logged yet. Start with your opening balance under “Cash in”, then log each spend.</p>}
         {groups.map(([day, xs]) => {
           const net = xs.reduce((t, e) => t + (e.kind === "out" ? e.amount_cents : 0), 0);
@@ -216,22 +233,156 @@ function LogTab({ uid, entries, onAdd, onDelete, onImported }: { uid: string; en
             <div key={day} className="day">
               <h4><span>{day === today ? "Today" : day === yest ? "Yesterday" : new Date(day + "T12:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}</span>
                 {net > 0 && <span className="muted">−{money(net)}</span>}</h4>
-              {xs.map((e) => (
+              {xs.map((e) => editing === e.id ? (
+                <EditEntry key={e.id} entry={e} cats={allCats} onCancel={() => setEditing(null)}
+                  onSave={async (p) => { await onEdit(e, p); setEditing(null); }} onDelete={() => onDelete(e)} />
+              ) : (
                 <div key={e.id} className="item">
                   <div className="dot" data-kind={e.kind} />
-                  <div className="grow"><b>{e.category}</b>{e.note && <span className="muted"> · {e.note}</span>}
-                    {e.pending && <span className="tag">Not synced</span>}</div>
+                  <button className="grow itembtn" aria-label={`Edit ${e.category} ${money(e.amount_cents)}`}
+                    onClick={() => (e.pending ? alert("Wait for this entry to sync before editing it.") : setEditing(e.id))}>
+                    <b>{e.category}</b>{e.note && <span className="muted"> · {e.note}</span>}
+                    {e.pending && <span className="tag">Not synced</span>}</button>
                   <span className={`amt ${e.kind}`}>{e.kind === "out" ? "−" : "+"}{money(e.amount_cents)}</span>
-                  <button className="icon small" aria-label={`Delete ${e.category} ${money(e.amount_cents)}`} onClick={() => onDelete(e)}>
-                    <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
+                  <button className="icon small" aria-label={`Edit ${e.category} ${money(e.amount_cents)}`} disabled={e.pending} onClick={() => setEditing(e.id)}>
+                    <svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4" /></svg></button>
                 </div>
               ))}
             </div>
           );
         })}
-        {entries.length > limit && <button className="btn ghost" onClick={() => setLimit(limit + 60)}>Show more</button>}
+        {shown.length > limit && <button className="btn ghost" onClick={() => setLimit(limit + 60)}>Show more</button>}
       </section>
     </>
+  );
+}
+
+// ---------------------------------------------------------------- search + filters
+type DateRange = "all" | "today" | "7d" | "30d" | "this_month" | "last_month" | "custom";
+interface Filters { q: string; kind: "" | Kind; category: string; range: DateRange; from: string; to: string; min: string; max: string }
+const NO_FILTERS: Filters = { q: "", kind: "", category: "", range: "all", from: "", to: "", min: "", max: "" };
+const RANGE_LABEL: Record<DateRange, string> = { all: "Any date", today: "Today", "7d": "Last 7 days", "30d": "Last 30 days", this_month: "This month", last_month: "Last month", custom: "Pick dates" };
+const filtersActive = (f: Filters) => JSON.stringify(f) !== JSON.stringify(NO_FILTERS);
+
+function rangeKeys(f: Filters): [string, string] | null {
+  const now = new Date(), t = dayKey(now), back = (n: number) => dayKey(new Date(now.getTime() - n * 86400000));
+  const first = new Date(now.getFullYear(), now.getMonth(), 1);
+  switch (f.range) {
+    case "today": return [t, t];
+    case "7d": return [back(6), t];
+    case "30d": return [back(29), t];
+    case "this_month": return [dayKey(first), t];
+    case "last_month": return [dayKey(new Date(now.getFullYear(), now.getMonth() - 1, 1)), dayKey(new Date(first.getTime() - 86400000))];
+    case "custom": return [f.from || "0000-01-01", f.to || "9999-12-31"];
+    default: return null;
+  }
+}
+
+function applyFilters(entries: Entry[], f: Filters): Entry[] {
+  const words = f.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const r = rangeKeys(f);
+  const min = f.min ? Math.round(parseFloat(f.min) * 100) : null, max = f.max ? Math.round(parseFloat(f.max) * 100) : null;
+  return entries.filter((e) => {
+    if (f.kind && e.kind !== f.kind) return false;
+    if (f.category && e.category !== f.category) return false;
+    if (r) { const k = dayKey(new Date(e.occurred_at)); if (k < r[0] || k > r[1]) return false; }
+    if (min !== null && Number.isFinite(min) && e.amount_cents < min) return false;
+    if (max !== null && Number.isFinite(max) && e.amount_cents > max) return false;
+    if (words.length) {
+      const hay = `${e.category} ${e.note ?? ""} ${(e.amount_cents / 100).toFixed(2)} ${e.kind === "in" ? "cash in income" : "spent"}`.toLowerCase();
+      if (!words.every((w) => hay.includes(w))) return false;
+    }
+    return true;
+  });
+}
+
+function FilterBar({ f, setF, cats }: { f: Filters; setF: (f: Filters) => void; cats: string[] }) {
+  const [more, setMore] = useState(false);
+  const set = (p: Partial<Filters>) => setF({ ...f, ...p });
+  const extra = [f.min, f.max, f.range === "custom" ? "x" : ""].some(Boolean);
+  return (
+    <div className="filters card">
+      <div className="searchrow">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4 4" /></svg>
+        <input type="search" placeholder="Search notes, categories or amounts" aria-label="Search entries" value={f.q} onChange={(e) => set({ q: e.target.value })} />
+      </div>
+      <div className="frow">
+        <select aria-label="Type" value={f.kind} onChange={(e) => set({ kind: e.target.value as Filters["kind"] })}>
+          <option value="">Spent and cash in</option><option value="out">Spent only</option><option value="in">Cash in only</option>
+        </select>
+        <select aria-label="Category" value={f.category} onChange={(e) => set({ category: e.target.value })}>
+          <option value="">All categories</option>{cats.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+        <select aria-label="Date" value={f.range} onChange={(e) => { set({ range: e.target.value as DateRange }); if (e.target.value === "custom") setMore(true); }}>
+          {(Object.keys(RANGE_LABEL) as DateRange[]).map((r) => <option key={r} value={r}>{RANGE_LABEL[r]}</option>)}
+        </select>
+      </div>
+      {(more || extra) && (
+        <div className="frow">
+          {f.range === "custom" && <>
+            <label>From<input type="date" value={f.from} onChange={(e) => set({ from: e.target.value })} /></label>
+            <label>To<input type="date" value={f.to} onChange={(e) => set({ to: e.target.value })} /></label>
+          </>}
+          <label>Min $<input inputMode="decimal" placeholder="0" value={f.min} onChange={(e) => set({ min: e.target.value.replace(/[^0-9.]/g, "") })} /></label>
+          <label>Max $<input inputMode="decimal" placeholder="Any" value={f.max} onChange={(e) => set({ max: e.target.value.replace(/[^0-9.]/g, "") })} /></label>
+        </div>
+      )}
+      <div className="row gap8">
+        <button type="button" className="link small" onClick={() => setMore(!more)}>{more || extra ? "Fewer filters" : "More filters (amount, dates)"}</button>
+        {filtersActive(f) && <button type="button" className="link small" onClick={() => { setF(NO_FILTERS); setMore(false); }}>Clear all</button>}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- edit an entry
+function EditEntry({ entry, cats, onSave, onCancel, onDelete }: { entry: Entry; cats: string[]; onSave: (p: EntryPatch) => Promise<void>; onCancel: () => void; onDelete: () => void }) {
+  const origDay = dayKey(new Date(entry.occurred_at));
+  const [kind, setKind] = useState<Kind>(entry.kind);
+  const [amount, setAmount] = useState((entry.amount_cents / 100).toFixed(2));
+  const [category, setCategory] = useState(entry.category);
+  const [note, setNote] = useState(entry.note ?? "");
+  const [date, setDate] = useState(origDay);
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
+  const options = [...new Set([...(kind === "out" ? OUT_CATEGORIES : IN_CATEGORIES), ...cats, entry.category])];
+  async function save(ev: React.FormEvent) {
+    ev.preventDefault(); setErr("");
+    const cents = Math.round(parseFloat(amount.replace(/[^0-9.]/g, "")) * 100);
+    if (!Number.isFinite(cents) || cents <= 0) { setErr("Enter an amount above $0."); return; }
+    if (cents > 100000000) { setErr("That's over $1,000,000. Check the amount."); return; }
+    const cat = category.trim().slice(0, 40);
+    if (!cat) { setErr("Choose or type a category."); return; }
+    const p: EntryPatch = {};
+    if (kind !== entry.kind) p.kind = kind;
+    if (cents !== entry.amount_cents) p.amount_cents = cents;
+    if (cat !== entry.category) p.category = cat;
+    const n = note.trim().slice(0, 200) || null;
+    if (n !== (entry.note ?? null)) p.note = n;
+    if (date !== origDay) p.occurred_at = new Date(`${date}T12:00:00`).toISOString();
+    if (!Object.keys(p).length) { onCancel(); return; }
+    setBusy(true);
+    try { await onSave(p); } catch (e) { setErr((e as Error).message); setBusy(false); }
+  }
+  return (
+    <form className="card form edit" onSubmit={save}>
+      <div className="seg" role="radiogroup" aria-label="Type">
+        <button type="button" role="radio" aria-checked={kind === "out"} className={kind === "out" ? "on out" : ""} onClick={() => setKind("out")}>Spent</button>
+        <button type="button" role="radio" aria-checked={kind === "in"} className={kind === "in" ? "on in" : ""} onClick={() => setKind("in")}>Cash in</button>
+      </div>
+      <div className="frow">
+        <label>Amount $<input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} autoFocus /></label>
+        <label>Date<input type="date" value={date} max={dayKey(new Date())} onChange={(e) => setDate(e.target.value)} /></label>
+      </div>
+      <label>Category<input list="edit-cats" value={category} maxLength={40} onChange={(e) => setCategory(e.target.value)} /></label>
+      <datalist id="edit-cats">{options.map((c) => <option key={c} value={c} />)}</datalist>
+      <label>Note<input value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder="What or where" /></label>
+      {err && <p className="error">{err}</p>}
+      <div className="row gap8 wrap">
+        <button className={`btn primary ${kind}`} disabled={busy}>{busy ? "Saving…" : "Save changes"}</button>
+        <button type="button" className="btn ghost" onClick={onCancel} disabled={busy}>Cancel</button>
+        <button type="button" className="link small del" onClick={onDelete} disabled={busy}>Delete entry</button>
+      </div>
+    </form>
   );
 }
 
