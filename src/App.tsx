@@ -9,7 +9,7 @@ import {
 } from "./lib/analytics";
 import { aiChart, aiInsights, type Insights } from "./lib/ai";
 import { demoEntries } from "./lib/demo";
-import { type AppSettings, type Bill, type QuickAdd, cachedSettings, loadSettings, saveSettings, monthSpentBy, everydayToday, ruleCategory, monthKey } from "./lib/settings";
+import { type AppSettings, type Bill, type Planned, type QuickAdd, cachedSettings, loadSettings, saveSettings, monthSpentBy, everydayToday, ruleCategory, monthKey } from "./lib/settings";
 import { reschedule } from "./lib/reminders";
 import { SettingsTab, DueBills, DailyBar } from "./components/SettingsTab";
 // Charts load only when Reports or AI is opened, so logging a spend stays fast on 3G.
@@ -123,6 +123,11 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
     const base = queued ? "Saved on this phone. It syncs when you're back online." : `${e.kind === "out" ? "Spent" : "Added"} ${money(e.amount_cents)}`;
     flash(warn.length ? `${base}. ⚠ ${warn.join(". ")}` : base, warn.length ? 6000 : 2600);
   }
+  async function onLogPlanned(pl: Planned) {
+    if (!window.confirm(`Log ${pl.name} ${money(pl.amount_cents)} as paid today? It moves from planned to your log.`)) return;
+    await onAdd({ client_id: uuid(), kind: "out", amount_cents: pl.amount_cents, category: pl.category, note: pl.name, occurred_at: new Date().toISOString() });
+    setSettings({ ...settings, planned: settings.planned.filter((x) => x.id !== pl.id) });
+  }
   async function onLogBill(b: Bill) {
     if (!window.confirm(`Log ${b.name} ${money(b.amount_cents)} as paid today?`)) return;
     await onAdd({ client_id: uuid(), kind: "out", amount_cents: b.amount_cents, category: b.category, note: b.name, occurred_at: new Date().toISOString() });
@@ -162,8 +167,8 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
 
       <main className="content">
         {loading ? <Skeleton /> :
-          tab === "settings" ? <SettingsTab s={settings} setS={setSettings} entries={entries} /> :
-          tab === "log" ? <LogTab uid={uid} entries={entries} settings={settings} onLogBill={onLogBill} onAdd={onAdd} onDelete={onDelete} onEdit={onEdit}
+          tab === "settings" ? <SettingsTab s={settings} setS={setSettings} entries={entries} balance={balance} onLogBill={onLogBill} onLogPlanned={onLogPlanned} /> :
+          tab === "log" ? <LogTab uid={uid} entries={entries} settings={settings} onLogBill={onLogBill} onLogPlanned={onLogPlanned} onAdd={onAdd} onDelete={onDelete} onEdit={onEdit}
             onImported={(saved) => { setEntries((xs) => [...saved, ...xs].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at))); flash(`Imported ${saved.length}`); }} /> :
           <Suspense fallback={<Skeleton />}>{tab === "reports" ? <ReportsTab entries={entries} pins={pins} setPins={setPins} /> :
           <AiTab entries={entries} pins={pins} togglePin={togglePin} />}</Suspense>}
@@ -182,7 +187,7 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
 }
 
 // ---------------------------------------------------------------- log
-function LogTab({ uid, entries, settings, onLogBill, onAdd, onDelete, onEdit, onImported }: { uid: string; entries: Entry[]; settings: AppSettings; onLogBill: (b: Bill) => Promise<void>; onAdd: (e: Omit<Entry, "id">) => Promise<void>; onDelete: (e: Entry) => void; onEdit: (e: Entry, p: EntryPatch) => Promise<void>; onImported: (saved: Entry[]) => void }) {
+function LogTab({ uid, entries, settings, onLogBill, onLogPlanned, onAdd, onDelete, onEdit, onImported }: { uid: string; entries: Entry[]; settings: AppSettings; onLogBill: (b: Bill) => Promise<void>; onLogPlanned: (p: Planned) => Promise<void>; onAdd: (e: Omit<Entry, "id">) => Promise<void>; onDelete: (e: Entry) => void; onEdit: (e: Entry, p: EntryPatch) => Promise<void>; onImported: (saved: Entry[]) => void }) {
   const [importing, setImporting] = useState(false);
   const [kind, setKind] = useState<Kind>("out");
   const [amount, setAmount] = useState("");
@@ -246,7 +251,7 @@ function LogTab({ uid, entries, settings, onLogBill, onAdd, onDelete, onEdit, on
           <ImportFlow uid={uid} entries={entries} onImported={onImported} onClose={() => setImporting(false)} />
         </Suspense>
       ) : (<>
-      <DueBills bills={settings.bills} entries={entries} daysBefore={settings.bill_days_before} onLog={onLogBill} />
+      <DueBills bills={settings.bills} planned={settings.planned} entries={entries} daysBefore={settings.bill_days_before} onLog={onLogBill} onLogPlanned={onLogPlanned} />
       {settings.quick.length > 0 && (
         <div className="quick" aria-label="Quick add">
           <p className="eyebrow">Quick add</p>

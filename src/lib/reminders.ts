@@ -45,6 +45,13 @@ export async function reschedule(s: AppSettings, entries: Entry[]): Promise<void
         if (at(due, 9, 0) > now) list.push({ id: base + 1, title: `${b.name} is due today`, body: `${money(b.amount_cents)}. Tap Log it in ZDEP Cash once it's paid.`, schedule: { at: at(due, 9, 0), allowWhileIdle: true } });
       }
     });
+    s.planned.forEach((pl, pi) => {
+      if (!pl.date) return;
+      const due = new Date(pl.date + "T00:00"), base = 3000 + pi * 2;
+      const before = new Date(due.getFullYear(), due.getMonth(), due.getDate() - s.bill_days_before);
+      if (s.bill_days_before > 0 && at(before, 9, 0) > now) list.push({ id: base, title: `${pl.name} coming up`, body: `${money(pl.amount_cents)} planned for ${due.getDate()} ${due.toLocaleString("en-GB", { month: "short" })}.`, schedule: { at: at(before, 9, 0), allowWhileIdle: true } });
+      if (at(due, 9, 0) > now) list.push({ id: base + 1, title: `${pl.name} is planned for today`, body: `${money(pl.amount_cents)}. Tap Log it in ZDEP Cash once it's paid.`, schedule: { at: at(due, 9, 0), allowWhileIdle: true } });
+    });
     if (list.length) await LocalNotifications.schedule({ notifications: list });
   } catch (e) { console.warn("reminders", e); }
 }

@@ -4,10 +4,13 @@ import { dayKey } from "./analytics";
 
 export interface Bill { id: string; name: string; amount_cents: number; category: string; day: number | null; lastLogged?: string }
 export interface QuickAdd { id: string; label: string; kind: "in" | "out"; amount_cents: number; category: string; note: string }
+export interface Planned { id: string; name: string; amount_cents: number; category: string; date: string | null } // date YYYY-MM-DD, null = sometime this month
 export interface Rule { id: string; keyword: string; category: string }
 export interface AppSettings {
   v: 1;
   bills: Bill[];
+  planned: Planned[];
+  est_mode: "pace" | "limit" | "none";
   budgets: Record<string, number>; // category -> monthly cents
   floor_cents: number | null;
   daily_cents: number | null;
@@ -19,7 +22,7 @@ export interface AppSettings {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  v: 1, bills: [], budgets: {}, floor_cents: null, daily_cents: null,
+  v: 1, bills: [], planned: [], est_mode: "pace", budgets: {}, floor_cents: null, daily_cents: null,
   daily_exclude: ["Utilities", "Rent", "Business", "Car repairs", "Farm & property", "Airtime & data"],
   quick: [], rules: [], remind: { on: true, time: "20:00" }, bill_days_before: 3,
 };
@@ -90,7 +93,7 @@ export function ruleCategory(note: string, rules: Rule[]): string | null {
 }
 
 const DEMO_SETTINGS: AppSettings = {
-  ...DEFAULT_SETTINGS, floor_cents: 5000, daily_cents: 1000, budgets: { Food: 6000, Entertainment: 2000 },
+  ...DEFAULT_SETTINGS, planned: [{ id: "p1", name: "Leo – mechanic labour", amount_cents: 46000, category: "Car repairs", date: null }], floor_cents: 5000, daily_cents: 1000, budgets: { Food: 6000, Entertainment: 2000 },
   bills: [
     { id: "d1", name: "Rates", amount_cents: 11000, category: "Utilities", day: new Date().getDate() + 2 },
     { id: "d2", name: "WiFi", amount_cents: 5000, category: "Airtime & data", day: 20 },
@@ -101,3 +104,47 @@ const DEMO_SETTINGS: AppSettings = {
   ],
   rules: [{ id: "r1", keyword: "leo", category: "Car repairs" }],
 };
+
+// ---------------------------------------------------------------- forecast
+export type Horizon = "month" | "30d" | "next_month";
+export interface ForecastRow { key: string; name: string; when: string; sort: string; amount_cents: number; kind: "bill" | "planned" | "living"; ref?: Bill | Planned; overdue?: boolean }
+
+const ymd = (d: Date) => dayKey(d);
+export function horizonEnd(h: Horizon, now = new Date()): Date {
+  if (h === "30d") return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 30);
+  if (h === "next_month") return new Date(now.getFullYear(), now.getMonth() + 2, 0);
+  return new Date(now.getFullYear(), now.getMonth() + 1, 0);
+}
+
+/** Average everyday spending per day over the last 14 days (cents). */
+export function everydayPace(entries: Entry[], s: AppSettings, now = new Date()): number {
+  const from = ymd(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 13));
+  const t = entries.filter((e) => e.kind === "out" && !s.daily_exclude.includes(e.category) && ymd(new Date(e.occurred_at)) >= from).reduce((a, e) => a + e.amount_cents, 0);
+  return Math.round(t / 14);
+}
+
+export function forecast(entries: Entry[], s: AppSettings, h: Horizon, now = new Date()): { rows: ForecastRow[]; days: number; end: Date; perDay: number } {
+  const end = horizonEnd(h, now), today = ymd(now), endK = ymd(end), rows: ForecastRow[] = [];
+  const fmt = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  for (const b of s.bills) {
+    for (let m = 0; m < 3; m++) {
+      const first = new Date(now.getFullYear(), now.getMonth() + m, 1);
+      if (ymd(first) > endK) break;
+      if (m === 0 && billPaid(b, entries, now)) continue;
+      if (!b.day) { rows.push({ key: `${b.id}-${m}`, name: b.name, when: m === 0 ? "This month" : first.toLocaleDateString("en-GB", { month: "long" }), sort: m === 0 ? "9" + ymd(first) : ymd(new Date(first.getFullYear(), first.getMonth() + 1, 0)), amount_cents: b.amount_cents, kind: "bill", ref: b }); continue; }
+      const last = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+      const due = new Date(first.getFullYear(), first.getMonth(), Math.min(b.day, last)), k = ymd(due);
+      if (k > endK) continue;
+      rows.push({ key: `${b.id}-${m}`, name: b.name, when: k < today ? `Overdue (${fmt(due)})` : fmt(due), sort: k < today ? today : k, amount_cents: b.amount_cents, kind: "bill", ref: b, overdue: k < today });
+    }
+  }
+  for (const p of s.planned) {
+    if (p.date && p.date > endK) continue;
+    rows.push({ key: p.id, name: p.name, when: p.date ? (p.date < today ? `Overdue (${fmt(new Date(p.date + "T12:00"))})` : fmt(new Date(p.date + "T12:00"))) : "No date yet", sort: p.date ? (p.date < today ? today : p.date) : "9", amount_cents: p.amount_cents, kind: "planned", ref: p, overdue: !!p.date && p.date < today });
+  }
+  rows.sort((a, b) => a.sort.localeCompare(b.sort));
+  const days = Math.max(0, Math.round((new Date(end.getFullYear(), end.getMonth(), end.getDate()).getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86400000));
+  const perDay = s.est_mode === "limit" && s.daily_cents ? s.daily_cents : s.est_mode === "none" ? 0 : everydayPace(entries, s, now);
+  if (perDay > 0 && days > 0) rows.push({ key: "living", name: `Everyday spending (${s.est_mode === "limit" ? "my daily limit" : "my recent pace"}, ${days} days)`, when: "Daily", sort: "z", amount_cents: perDay * days, kind: "living" });
+  return { rows, days, end, perDay };
+}

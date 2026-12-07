@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { type Entry, OUT_CATEGORIES, IN_CATEGORIES } from "../lib/data";
 import { money } from "../lib/analytics";
-import { type AppSettings, type Bill, type QuickAdd, type Rule, billPaid, daysUntil, monthSpentBy, newId } from "../lib/settings";
+import { type AppSettings, type Bill, type Planned, type QuickAdd, type Rule, type Horizon, billPaid, daysUntil, monthSpentBy, newId, forecast, everydayPace } from "../lib/settings";
+import { dayKey } from "../lib/analytics";
 import { askPermission, testNotification, canNotify } from "../lib/reminders";
 
 const toCents = (v: string) => { const n = Math.round(parseFloat(v.replace(/[^0-9.]/g, "")) * 100); return Number.isFinite(n) && n > 0 ? n : null; };
@@ -18,18 +19,23 @@ export function DailyBar({ used, limit }: { used: number; limit: number }) {
   );
 }
 
-export function DueBills({ bills, entries, daysBefore, onLog }: { bills: Bill[]; entries: Entry[]; daysBefore: number; onLog: (b: Bill) => void }) {
-  const due = bills.map((b) => ({ b, d: daysUntil(b) })).filter(({ b, d }) => !billPaid(b, entries) && (d === null ? new Date().getDate() >= 20 : d <= Math.max(daysBefore, 0)))
-    .sort((x, y) => (x.d ?? 99) - (y.d ?? 99));
-  if (!due.length) return null;
+export function DueBills({ bills, planned, entries, daysBefore, onLog, onLogPlanned }: { bills: Bill[]; planned: Planned[]; entries: Entry[]; daysBefore: number; onLog: (b: Bill) => void; onLogPlanned: (p: Planned) => void }) {
+  const today = dayKey(new Date());
+  const soon = dayKey(new Date(Date.now() + Math.max(daysBefore, 0) * 86400000));
+  const items = [
+    ...bills.map((b) => ({ b, d: daysUntil(b) })).filter(({ b, d }) => !billPaid(b, entries) && (d === null ? new Date().getDate() >= 20 : d <= Math.max(daysBefore, 0)))
+      .map(({ b, d }) => ({ id: b.id, name: b.name, amt: b.amount_cents, d, go: () => onLog(b) })),
+    ...planned.filter((p) => p.date && p.date <= soon).map((p) => ({ id: p.id, name: p.name, amt: p.amount_cents, d: Math.round((Date.parse(p.date!) - Date.parse(today)) / 86400000), go: () => onLogPlanned(p) })),
+  ].sort((x, y) => (x.d ?? 99) - (y.d ?? 99));
+  if (!items.length) return null;
   return (
     <div className="card due">
-      <p className="eyebrow">Bills due</p>
-      {due.map(({ b, d }) => (
-        <div key={b.id} className="dueitem">
-          <div className="grow"><b>{b.name}</b> <span className="muted">· {money(b.amount_cents)}</span>
+      <p className="eyebrow">Due soon</p>
+      {items.map(({ id, name, amt, d, go }) => (
+        <div key={id} className="dueitem">
+          <div className="grow"><b>{name}</b> <span className="muted">· {money(amt)}</span>
             <div className={`small ${d !== null && d < 0 ? "lowcash" : "muted"}`}>{d === null ? "Any time this month" : d < 0 ? `Overdue by ${-d} day${d === -1 ? "" : "s"}` : d === 0 ? "Due today" : `Due in ${d} day${d === 1 ? "" : "s"}`}</div></div>
-          <button className="btn small" onClick={() => onLog(b)}>Log it</button>
+          <button className="btn small" onClick={go}>Log it</button>
         </div>
       ))}
     </div>
@@ -37,12 +43,14 @@ export function DueBills({ bills, entries, daysBefore, onLog }: { bills: Bill[];
 }
 
 // ------------------------------------------------------------ settings tab
-export function SettingsTab({ s, setS, entries }: { s: AppSettings; setS: (n: AppSettings) => void; entries: Entry[] }) {
+export function SettingsTab({ s, setS, entries, balance, onLogBill, onLogPlanned }: { s: AppSettings; setS: (n: AppSettings) => void; entries: Entry[]; balance: number; onLogBill: (b: Bill) => void; onLogPlanned: (p: Planned) => void }) {
   const cats = useMemo(() => [...new Set([...OUT_CATEGORIES, ...entries.filter((e) => e.kind === "out").map((e) => e.category), ...Object.keys(s.budgets)])].sort(), [entries, s.budgets]);
   const spent = useMemo(() => monthSpentBy(entries), [entries]);
   return (
     <>
       <datalist id="set-cats">{cats.map((c) => <option key={c} value={c} />)}</datalist>
+      <Forecast s={s} setS={setS} entries={entries} balance={balance} onLogBill={onLogBill} onLogPlanned={onLogPlanned} />
+      <PlannedList s={s} setS={setS} onLog={onLogPlanned} />
       <Bills s={s} setS={setS} entries={entries} />
       <Budgets s={s} setS={setS} spent={spent} />
       <Section title="Low-cash warning" sub="Warns you when a spend takes your cash below this line.">
@@ -238,5 +246,94 @@ function Reminders({ s, setS }: { s: AppSettings; setS: (n: AppSettings) => void
       {native && <button type="button" className="btn ghost" onClick={async () => { try { await testNotification(); setMsg("Test sent. It arrives in a few seconds."); } catch (e) { setMsg((e as Error).message); } }}>Send a test notification</button>}
       {msg && <p className="small muted">{msg}</p>}
     </Section>
+  );
+}
+
+// ------------------------------------------------------------ forecast + planned expenses
+const HORIZONS: [Horizon, string][] = [["month", "End of this month"], ["30d", "Next 30 days"], ["next_month", "End of next month"]];
+
+function Forecast({ s, setS, entries, balance, onLogBill, onLogPlanned }: { s: AppSettings; setS: (n: AppSettings) => void; entries: Entry[]; balance: number; onLogBill: (b: Bill) => void; onLogPlanned: (p: Planned) => void }) {
+  const [h, setH] = useState<Horizon>("month");
+  const f = useMemo(() => forecast(entries, s, h), [entries, s, h]);
+  let run = balance; const total = f.rows.reduce((t, r) => t + r.amount_cents, 0), endCash = balance - total;
+  const firstShort = (() => { let c = balance; for (const r of f.rows) { c -= r.amount_cents; if (c < 0) return r; } return null; })();
+  return (
+    <section className="card form set fc">
+      <h3>Forecast</h3>
+      <p className="muted small">What's coming against the {money(balance)} you have now: monthly bills, planned expenses and everyday spending.</p>
+      <div className="chips">{HORIZONS.map(([k, l]) => <button type="button" key={k} className={h === k ? "on" : ""} onClick={() => setH(k)}>{l}</button>)}</div>
+      <div className="fctiles">
+        <div><span>Cash now</span><b>{money(balance)}</b></div>
+        <div><span>Coming up</span><b>{money(total)}</b></div>
+        <div><span>{endCash < 0 ? "Short by" : "Left over"}</span><b className={endCash < 0 ? "neg" : "pos"}>{money(Math.abs(endCash))}</b></div>
+      </div>
+      {f.rows.length === 0 ? <p className="muted small">Nothing coming up. Add bills or planned expenses below.</p> : (
+        <div className="fclist">
+          {f.rows.map((r) => {
+            run -= r.amount_cents;
+            return (
+              <div key={r.key} className={`fcrow ${r.kind}`}>
+                <div className="grow"><b>{r.name}</b><div className={`small ${r.overdue ? "lowcash" : "muted"}`}>{r.when}{r.kind === "planned" ? " · planned" : r.kind === "bill" ? " · monthly bill" : " · estimate"}</div></div>
+                <div className="fcamt"><span>{money(r.amount_cents)}</span><span className={`small ${run < 0 ? "lowcash" : "muted"}`}>{money(run)} left</span></div>
+                {r.kind === "bill" && r.ref && <button type="button" className="link small" onClick={() => onLogBill(r.ref as Bill)}>Log it</button>}
+                {r.kind === "planned" && r.ref && <button type="button" className="link small" onClick={() => onLogPlanned(r.ref as Planned)}>Log it</button>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {firstShort && <p className="lowcash">Your cash runs out at “{firstShort.name}”.</p>}
+      <label>Estimate everyday spending with<select value={s.est_mode} onChange={(e) => setS({ ...s, est_mode: e.target.value as AppSettings["est_mode"] })}>
+        <option value="pace">My recent pace ({money(everydayPace(entries, s))} a day, last 14 days)</option>
+        <option value="limit" disabled={!s.daily_cents}>My daily limit{s.daily_cents ? ` (${money(s.daily_cents)} a day)` : " (set one below)"}</option>
+        <option value="none">Don't include it</option>
+      </select></label>
+    </section>
+  );
+}
+
+function PlannedList({ s, setS, onLog }: { s: AppSettings; setS: (n: AppSettings) => void; onLog: (p: Planned) => void }) {
+  const [edit, setEdit] = useState<Planned | null>(null);
+  const total = s.planned.reduce((t, p) => t + p.amount_cents, 0);
+  const sorted = [...s.planned].sort((a, b) => (a.date ?? "9").localeCompare(b.date ?? "9"));
+  function save(p: Planned) { setS({ ...s, planned: s.planned.some((x) => x.id === p.id) ? s.planned.map((x) => (x.id === p.id ? p : x)) : [...s.planned, p] }); setEdit(null); }
+  return (
+    <Section title="Planned expenses" sub={`One-off costs you know are coming: repairs, school fees, a trip. Add them as they come up; Log it moves them into your log when paid.${s.planned.length ? ` ${money(total)} planned.` : ""}`}>
+      {sorted.map((p) => edit?.id === p.id ? <PlannedForm key={p.id} p={edit} onSave={save} onCancel={() => setEdit(null)} /> : (
+        <div key={p.id} className="setitem">
+          <div className="grow"><b>{p.name}</b> <span className="muted">· {money(p.amount_cents)} · {p.category}</span>
+            <div className="small muted">{p.date ? new Date(p.date + "T12:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }) : "No date yet"}</div></div>
+          <button type="button" className="link small" onClick={() => onLog(p)}>Log it</button>
+          <button type="button" className="link small" onClick={() => setEdit(p)}>Edit</button>
+          <button type="button" className="link small del" onClick={() => window.confirm(`Remove ${p.name}? Use this if it's no longer happening.`) && setS({ ...s, planned: s.planned.filter((x) => x.id !== p.id) })}>Remove</button>
+        </div>
+      ))}
+      {edit && !s.planned.some((x) => x.id === edit.id) ? <PlannedForm p={edit} onSave={save} onCancel={() => setEdit(null)} /> :
+        !edit && <button type="button" className="btn ghost" onClick={() => setEdit({ id: newId(), name: "", amount_cents: 0, category: "Other", date: null })}>+ Add a planned expense</button>}
+    </Section>
+  );
+}
+
+function PlannedForm({ p, onSave, onCancel }: { p: Planned; onSave: (p: Planned) => void; onCancel: () => void }) {
+  const [name, setName] = useState(p.name), [amt, setAmt] = useState(dollars(p.amount_cents)), [cat, setCat] = useState(p.category), [date, setDate] = useState(p.date ?? "");
+  const [err, setErr] = useState("");
+  function go() {
+    const c = toCents(amt);
+    if (!name.trim()) return setErr("Say what it's for.");
+    if (!c) return setErr("Enter an amount above $0.");
+    if (!cat.trim()) return setErr("Choose a category.");
+    onSave({ ...p, name: name.trim().slice(0, 60), amount_cents: c, category: cat.trim().slice(0, 40), date: date || null });
+  }
+  return (
+    <div className="subform">
+      <label>What for<input value={name} maxLength={60} placeholder="e.g. Leo – gearbox labour" onChange={(e) => setName(e.target.value)} autoFocus /></label>
+      <div className="frow">
+        <label>Amount $<input inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value)} /></label>
+        <label>When (optional)<input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></label>
+      </div>
+      <label>Category<input list="set-cats" value={cat} maxLength={40} onChange={(e) => setCat(e.target.value)} /></label>
+      {err && <p className="error">{err}</p>}
+      <div className="row gap8"><button type="button" className="btn primary small" onClick={go}>Save</button><button type="button" className="btn ghost small" onClick={onCancel}>Cancel</button></div>
+    </div>
   );
 }

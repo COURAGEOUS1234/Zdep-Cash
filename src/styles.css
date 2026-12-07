@@ -176,3 +176,8 @@ details summary { cursor: pointer; padding: 8px 0; }
 .switch { display: flex; gap: 10px; align-items: center; color: var(--text); font-size: 14px; }
 .switch input { width: 20px; height: 20px; min-height: 0; accent-color: var(--accent); }
 .tabs button span { font-size: 12px; }
+.fctiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.fctiles div { background: var(--surface-2); border-radius: 10px; padding: 8px 10px; } .fctiles span { display: block; font-size: 12px; color: var(--muted); }
+.fctiles b { font: 600 17px var(--mono); } .fctiles .neg { color: var(--danger); } .fctiles .pos { color: var(--in); }
+.fclist { display: grid; } .fcrow { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.fcrow.living b { font-weight: 600; color: var(--muted); } .fcamt { display: grid; text-align: right; font-family: var(--mono); font-size: 14px; }
