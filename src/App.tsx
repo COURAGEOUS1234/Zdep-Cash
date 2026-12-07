@@ -9,11 +9,14 @@ import {
 } from "./lib/analytics";
 import { aiChart, aiInsights, type Insights } from "./lib/ai";
 import { demoEntries } from "./lib/demo";
+import { type AppSettings, type Bill, type QuickAdd, cachedSettings, loadSettings, saveSettings, monthSpentBy, everydayToday, ruleCategory, monthKey } from "./lib/settings";
+import { reschedule } from "./lib/reminders";
+import { SettingsTab, DueBills, DailyBar } from "./components/SettingsTab";
 // Charts load only when Reports or AI is opened, so logging a spend stays fast on 3G.
 const ChartCard = lazy(() => import("./components/ChartCard").then((m) => ({ default: m.ChartCard })));
 const ImportFlow = lazy(() => import("./components/ImportFlow").then((m) => ({ default: m.ImportFlow })));
 
-type Tab = "log" | "reports" | "ai";
+type Tab = "log" | "reports" | "ai" | "settings";
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
@@ -65,7 +68,14 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
   const [pins, setPins] = useState<ChartSpec[]>(() => { try { return JSON.parse(localStorage.getItem(pinsKey) ?? "[]"); } catch { return []; } });
   useEffect(() => { try { localStorage.setItem(pinsKey, JSON.stringify(pins)); } catch { /* ignore */ } }, [pins, pinsKey]);
 
-  const flash = (m: string) => { setToast(m); window.setTimeout(() => setToast(""), 2600); };
+  const flash = (m: string, ms = 2600) => { setToast(m); window.setTimeout(() => setToast(""), ms); };
+  const [settings, setSettingsState] = useState<AppSettings>(() => cachedSettings(uid));
+  useEffect(() => { loadSettings(uid).then(setSettingsState); }, [uid]);
+  async function setSettings(n: AppSettings) {
+    setSettingsState(n);
+    const ok = await saveSettings(uid, n);
+    if (!ok) flash("Settings saved on this phone. They sync when you're back online.");
+  }
 
   const load = useCallback(async () => {
     if (DEMO) { setEntries(demoEntries()); setLoading(false); return; }
@@ -87,10 +97,36 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
     return entries.filter((e) => e.kind === "out" && dayKey(new Date(e.occurred_at)) === k).reduce((t, e) => t + e.amount_cents, 0);
   }, [entries]);
 
+  useEffect(() => { const t = window.setTimeout(() => { reschedule(settings, entries); }, 1500); return () => window.clearTimeout(t); }, [settings, entries]);
+
+  function alertsFor(e: Omit<Entry, "id">): string[] {
+    if (e.kind !== "out") return [];
+    const out: string[] = [], now = new Date(), when = new Date(e.occurred_at);
+    const after = balance - e.amount_cents;
+    if (settings.floor_cents != null && after < settings.floor_cents) out.push(`Cash is below ${money(settings.floor_cents)}: ${money(after)} left`);
+    const b = settings.budgets[e.category];
+    if (b && monthKey(when) === monthKey(now)) {
+      const before = monthSpentBy(entries, now)[e.category] ?? 0, a = before + e.amount_cents;
+      if (before <= b && a > b) out.push(`Over your ${e.category} budget by ${money(a - b)}`);
+      else if (before < b * 0.8 && a >= b * 0.8) out.push(`${Math.round((a / b) * 100)}% of your ${e.category} budget used (${money(a)} of ${money(b)})`);
+    }
+    if (settings.daily_cents && dayKey(when) === dayKey(now) && !settings.daily_exclude.includes(e.category)) {
+      const before = everydayToday(entries, settings, now), a = before + e.amount_cents;
+      if (before <= settings.daily_cents && a > settings.daily_cents) out.push(`Over today's ${money(settings.daily_cents)} limit`);
+    }
+    return out;
+  }
   async function onAdd(e: Omit<Entry, "id">) {
+    const warn = alertsFor(e);
     const { entry, queued } = await addEntry(uid, e);
     setEntries((xs) => [entry, ...xs].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at)));
-    flash(queued ? "Saved on this phone. It syncs when you're back online." : `${e.kind === "out" ? "Spent" : "Added"} ${money(e.amount_cents)}`);
+    const base = queued ? "Saved on this phone. It syncs when you're back online." : `${e.kind === "out" ? "Spent" : "Added"} ${money(e.amount_cents)}`;
+    flash(warn.length ? `${base}. ⚠ ${warn.join(". ")}` : base, warn.length ? 6000 : 2600);
+  }
+  async function onLogBill(b: Bill) {
+    if (!window.confirm(`Log ${b.name} ${money(b.amount_cents)} as paid today?`)) return;
+    await onAdd({ client_id: uuid(), kind: "out", amount_cents: b.amount_cents, category: b.category, note: b.name, occurred_at: new Date().toISOString() });
+    setSettings({ ...settings, bills: settings.bills.map((x) => (x.id === b.id ? { ...x, lastLogged: monthKey(new Date()) } : x)) });
   }
   async function onDelete(x: Entry) {
     if (x.pending) { flash("Wait for this entry to sync before deleting it."); return; }
@@ -118,22 +154,25 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
         <p className="eyebrow">Cash in hand</p>
         <p className={`big ${balance < 0 ? "neg" : ""}`}>{money(balance)}</p>
         <p className="muted small">Spent today {money(todaySpent)}{balance < 0 && " · Below zero: log the cash you received or your opening balance"}</p>
+        {balance >= 0 && settings.floor_cents != null && balance < settings.floor_cents && <p className="lowcash">Below your {money(settings.floor_cents)} low-cash line</p>}
+        {settings.daily_cents ? <DailyBar used={everydayToday(entries, settings)} limit={settings.daily_cents} /> : null}
       </section>
 
       {loadErr && <p className="banner">{loadErr}</p>}
 
       <main className="content">
         {loading ? <Skeleton /> :
-          tab === "log" ? <LogTab uid={uid} entries={entries} onAdd={onAdd} onDelete={onDelete} onEdit={onEdit}
+          tab === "settings" ? <SettingsTab s={settings} setS={setSettings} entries={entries} /> :
+          tab === "log" ? <LogTab uid={uid} entries={entries} settings={settings} onLogBill={onLogBill} onAdd={onAdd} onDelete={onDelete} onEdit={onEdit}
             onImported={(saved) => { setEntries((xs) => [...saved, ...xs].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at))); flash(`Imported ${saved.length}`); }} /> :
           <Suspense fallback={<Skeleton />}>{tab === "reports" ? <ReportsTab entries={entries} pins={pins} setPins={setPins} /> :
           <AiTab entries={entries} pins={pins} togglePin={togglePin} />}</Suspense>}
       </main>
 
       <nav className="tabs" aria-label="Sections">
-        {(["log", "reports", "ai"] as Tab[]).map((t) => (
+        {(["log", "reports", "ai", "settings"] as Tab[]).map((t) => (
           <button key={t} className={tab === t ? "on" : ""} aria-current={tab === t} onClick={() => setTab(t)}>
-            <TabIcon t={t} /><span>{t === "log" ? "Log" : t === "reports" ? "Reports" : "AI charts"}</span>
+            <TabIcon t={t} /><span>{t === "log" ? "Log" : t === "reports" ? "Reports" : t === "ai" ? "AI charts" : "Settings"}</span>
           </button>
         ))}
       </nav>
@@ -143,7 +182,7 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
 }
 
 // ---------------------------------------------------------------- log
-function LogTab({ uid, entries, onAdd, onDelete, onEdit, onImported }: { uid: string; entries: Entry[]; onAdd: (e: Omit<Entry, "id">) => Promise<void>; onDelete: (e: Entry) => void; onEdit: (e: Entry, p: EntryPatch) => Promise<void>; onImported: (saved: Entry[]) => void }) {
+function LogTab({ uid, entries, settings, onLogBill, onAdd, onDelete, onEdit, onImported }: { uid: string; entries: Entry[]; settings: AppSettings; onLogBill: (b: Bill) => Promise<void>; onAdd: (e: Omit<Entry, "id">) => Promise<void>; onDelete: (e: Entry) => void; onEdit: (e: Entry, p: EntryPatch) => Promise<void>; onImported: (saved: Entry[]) => void }) {
   const [importing, setImporting] = useState(false);
   const [kind, setKind] = useState<Kind>("out");
   const [amount, setAmount] = useState("");
@@ -155,10 +194,19 @@ function LogTab({ uid, entries, onAdd, onDelete, onEdit, onImported }: { uid: st
   const [limit, setLimit] = useState(40);
 
   const used = useMemo(() => [...new Set(entries.filter((e) => e.kind === kind).map((e) => e.category))], [entries, kind]);
-  const cats = useMemo(() => [...new Set([...(kind === "out" ? OUT_CATEGORIES : IN_CATEGORIES), ...used])], [kind, used]);
+  const cats = useMemo(() => [...new Set([...(kind === "out" ? OUT_CATEGORIES : IN_CATEGORIES), ...used, ...(kind === "out" ? settings.rules.map((r) => r.category) : [])])], [kind, used, settings.rules]);
+  const [catTouched, setCatTouched] = useState(false);
+  function onNote(v: string) {
+    setNote(v);
+    if (kind === "out" && !catTouched) { const c = ruleCategory(v, settings.rules); if (c) setCategory(c); }
+  }
+  async function quickAdd(q: QuickAdd) {
+    try { await onAdd({ client_id: uuid(), kind: q.kind, amount_cents: q.amount_cents, category: q.category, note: q.note || null, occurred_at: new Date().toISOString() }); }
+    catch (e) { setErr((e as Error).message); }
+  }
   const recentNotes = useMemo(() => [...new Set(entries.filter((e) => e.kind === kind && e.category === category && e.note).map((e) => e.note!))].slice(0, 4), [entries, kind, category]);
 
-  function switchKind(k: Kind) { setKind(k); setCategory((k === "out" ? OUT_CATEGORIES : IN_CATEGORIES)[0]); }
+  function switchKind(k: Kind) { setKind(k); setCatTouched(false); setCategory((k === "out" ? OUT_CATEGORIES : IN_CATEGORIES)[0]); }
 
   async function submit(ev: React.FormEvent) {
     ev.preventDefault(); setErr("");
@@ -172,7 +220,7 @@ function LogTab({ uid, entries, onAdd, onDelete, onEdit, onImported }: { uid: st
     setBusy(true);
     try {
       await onAdd({ client_id: uuid(), kind, amount_cents: cents, category: cat, note: note.trim().slice(0, 200) || null, occurred_at: when.toISOString() });
-      setAmount(""); setNote(""); setCustom(""); if (category === "__new") setCategory(cat);
+      setAmount(""); setNote(""); setCustom(""); setCatTouched(false); if (category === "__new") setCategory(cat);
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
 
@@ -198,6 +246,13 @@ function LogTab({ uid, entries, onAdd, onDelete, onEdit, onImported }: { uid: st
           <ImportFlow uid={uid} entries={entries} onImported={onImported} onClose={() => setImporting(false)} />
         </Suspense>
       ) : (<>
+      <DueBills bills={settings.bills} entries={entries} daysBefore={settings.bill_days_before} onLog={onLogBill} />
+      {settings.quick.length > 0 && (
+        <div className="quick" aria-label="Quick add">
+          <p className="eyebrow">Quick add</p>
+          <div className="chips scroll">{settings.quick.map((q) => <button type="button" key={q.id} onClick={() => quickAdd(q)}>{q.label}</button>)}</div>
+        </div>
+      )}
       <button className="btn ghost wide" onClick={() => setImporting(true)}>Import CSV</button>
       <form className="card form add" onSubmit={submit}>
         <div className="seg" role="radiogroup" aria-label="Type">
@@ -208,12 +263,12 @@ function LogTab({ uid, entries, onAdd, onDelete, onEdit, onImported }: { uid: st
           <input inputMode="decimal" placeholder="0.00" aria-label="Amount in US dollars" value={amount} onChange={(e) => setAmount(e.target.value)} />
         </label>
         <div className="chips" role="radiogroup" aria-label="Category">
-          {cats.map((c) => <button type="button" key={c} role="radio" aria-checked={category === c} className={category === c ? "on" : ""} onClick={() => setCategory(c)}>{c}</button>)}
-          <button type="button" className={category === "__new" ? "on" : ""} onClick={() => setCategory("__new")}>+ New</button>
+          {cats.map((c) => <button type="button" key={c} role="radio" aria-checked={category === c} className={category === c ? "on" : ""} onClick={() => { setCategory(c); setCatTouched(true); }}>{c}</button>)}
+          <button type="button" className={category === "__new" ? "on" : ""} onClick={() => { setCategory("__new"); setCatTouched(true); }}>+ New</button>
         </div>
         {category === "__new" && <input placeholder="Category name" value={custom} maxLength={40} onChange={(e) => setCustom(e.target.value)} />}
         <div className="noterow">
-          <input placeholder="Note (optional): what or where" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} list="notes" />
+          <input placeholder="Note (optional): what or where" value={note} maxLength={200} onChange={(e) => onNote(e.target.value)} list="notes" />
           <datalist id="notes">{recentNotes.map((n) => <option key={n} value={n} />)}</datalist>
           <input type="date" aria-label="Date" value={date} max={dayKey(new Date())} onChange={(e) => setDate(e.target.value)} />
         </div>
@@ -548,6 +603,7 @@ function Logo() {
 }
 function TabIcon({ t }: { t: Tab }) {
   if (t === "log") return <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>;
+  if (t === "settings") return <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>;
   if (t === "reports") return <svg viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7" /></svg>;
   return <svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z" /></svg>;
 }
