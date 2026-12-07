@@ -58,12 +58,12 @@ export async function saveSettings(uid: string, s: AppSettings): Promise<boolean
 export const newId = () => uuid().slice(0, 8);
 export const monthKey = (d: Date) => dayKey(d).slice(0, 7);
 
-/** A bill counts as paid this month if it was logged from the app, or an entry with its name was logged this month. */
+/** A bill counts as paid this month if it was logged from the app, or an entry with its name, category and at least half its amount was logged this month. */
 export function billPaid(b: Bill, entries: Entry[], now = new Date()): boolean {
   const m = monthKey(now);
   if (b.lastLogged === m) return true;
   const name = b.name.toLowerCase().split(/[\s(]/)[0];
-  return entries.some((e) => e.kind === "out" && monthKey(new Date(e.occurred_at)) === m && (e.note ?? "").toLowerCase().includes(name) && e.category === b.category);
+  return entries.some((e) => e.kind === "out" && monthKey(new Date(e.occurred_at)) === m && (e.note ?? "").toLowerCase().includes(name) && e.category === b.category && e.amount_cents >= b.amount_cents * 0.5);
 }
 
 /** Days until this month's due date (negative = overdue). null when the bill has no fixed day. */
