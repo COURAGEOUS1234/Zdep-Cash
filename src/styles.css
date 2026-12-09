@@ -55,7 +55,7 @@ input[type=date] { width: 150px; }
 .icon.on { color: var(--accent); border-color: rgba(143,214,166,.35); }
 .icon.small { width: 40px; height: 40px; opacity: .55; } .icon.small svg { width: 16px; height: 16px; }
 
-.seg { display: grid; grid-template-columns: 1fr 1fr; background: var(--surface-2); border-radius: 11px; padding: 4px; }
+.seg { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); background: var(--surface-2); border-radius: 11px; padding: 4px; }
 .seg button { border: 0; background: none; padding: 10px; min-height: 40px; border-radius: 8px; font-weight: 700; color: var(--muted); cursor: pointer; }
 .seg .on.out { background: rgba(240,163,94,.16); color: var(--out); }
 .seg .on.in { background: rgba(143,214,166,.16); color: var(--in); }
@@ -181,3 +181,6 @@ details summary { cursor: pointer; padding: 8px 0; }
 .fctiles b { font: 600 17px var(--mono); } .fctiles .neg { color: var(--danger); } .fctiles .pos { color: var(--in); }
 .fclist { display: grid; } .fcrow { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .fcrow.living b { font-weight: 600; color: var(--muted); } .fcamt { display: grid; text-align: right; font-family: var(--mono); font-size: 14px; }
+:root { --plan: #9fb7f0; }
+.seg .on.plan { background: rgba(159,183,240,.16); color: var(--plan); }
+.btn.primary.plan { background: var(--plan); color: #0d1424; }

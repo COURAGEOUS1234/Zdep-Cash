@@ -42,6 +42,31 @@ export function DueBills({ bills, planned, entries, daysBefore, onLog, onLogPlan
   );
 }
 
+/** Every expected (planned) cost, always visible on the Log tab, with the cash left once they're all paid. */
+export function ExpectedCard({ planned, balance, onLog, onDrop, onAdd }: { planned: Planned[]; balance: number; onLog: (p: Planned) => void; onDrop: (p: Planned) => void; onAdd: () => void }) {
+  const [open, setOpen] = useState(false);
+  if (!planned.length) return null;
+  const today = dayKey(new Date());
+  const sorted = [...planned].sort((a, b) => (a.date ?? "9").localeCompare(b.date ?? "9"));
+  const total = planned.reduce((t, p) => t + p.amount_cents, 0), after = balance - total;
+  const shown = open ? sorted : sorted.slice(0, 3);
+  return (
+    <div className="card due">
+      <div className="row"><p className="eyebrow grow">Expected costs · {money(total)}</p><button type="button" className="link small" onClick={onAdd}>+ Add</button></div>
+      <p className={`small ${after < 0 ? "lowcash" : "muted"}`}>{after < 0 ? `${money(-after)} short of covering them with the cash you have` : `${money(after)} left after paying them all`}</p>
+      {shown.map((p) => (
+        <div key={p.id} className="dueitem">
+          <div className="grow"><b>{p.name}</b> <span className="muted">· {money(p.amount_cents)}</span>
+            <div className={`small ${p.date && p.date < today ? "lowcash" : "muted"}`}>{p.date ? `${p.date < today ? "Was due " : ""}${new Date(p.date + "T12:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}` : "No date yet"} · {p.category}</div></div>
+          <button type="button" className="link small del" aria-label={`Remove ${p.name}`} onClick={() => onDrop(p)}>Remove</button>
+          <button className="btn small" onClick={() => onLog(p)}>Log it</button>
+        </div>
+      ))}
+      {sorted.length > 3 && <button type="button" className="link small" onClick={() => setOpen(!open)}>{open ? "Show fewer" : `Show all ${sorted.length}`}</button>}
+    </div>
+  );
+}
+
 // ------------------------------------------------------------ settings tab
 export function SettingsTab({ s, setS, entries, balance, onLogBill, onLogPlanned }: { s: AppSettings; setS: (n: AppSettings) => void; entries: Entry[]; balance: number; onLogBill: (b: Bill) => void; onLogPlanned: (p: Planned) => void }) {
   const cats = useMemo(() => [...new Set([...OUT_CATEGORIES, ...entries.filter((e) => e.kind === "out").map((e) => e.category), ...Object.keys(s.budgets)])].sort(), [entries, s.budgets]);

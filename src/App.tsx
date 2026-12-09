@@ -9,9 +9,9 @@ import {
 } from "./lib/analytics";
 import { aiChart, aiInsights, type Insights } from "./lib/ai";
 import { demoEntries } from "./lib/demo";
-import { type AppSettings, type Bill, type Planned, type QuickAdd, cachedSettings, loadSettings, saveSettings, monthSpentBy, everydayToday, ruleCategory, monthKey } from "./lib/settings";
+import { type AppSettings, type Bill, type Planned, type QuickAdd, cachedSettings, loadSettings, saveSettings, monthSpentBy, everydayToday, ruleCategory, monthKey, newId } from "./lib/settings";
 import { reschedule } from "./lib/reminders";
-import { SettingsTab, DueBills, DailyBar } from "./components/SettingsTab";
+import { SettingsTab, DueBills, DailyBar, ExpectedCard } from "./components/SettingsTab";
 // Charts load only when Reports or AI is opened, so logging a spend stays fast on 3G.
 const ChartCard = lazy(() => import("./components/ChartCard").then((m) => ({ default: m.ChartCard })));
 const ImportFlow = lazy(() => import("./components/ImportFlow").then((m) => ({ default: m.ImportFlow })));
@@ -128,6 +128,14 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
     await onAdd({ client_id: uuid(), kind: "out", amount_cents: pl.amount_cents, category: pl.category, note: pl.name, occurred_at: new Date().toISOString() });
     setSettings({ ...settings, planned: settings.planned.filter((x) => x.id !== pl.id) });
   }
+  async function onPlan(pl: Planned) {
+    await setSettings({ ...settings, planned: [...settings.planned, pl] });
+    flash(`Expected: ${pl.name} ${money(pl.amount_cents)}. It's on your forecast and report site.`, 3600);
+  }
+  async function onDropPlanned(pl: Planned) {
+    if (!window.confirm(`Remove ${pl.name}? Use this if it's no longer happening.`)) return;
+    await setSettings({ ...settings, planned: settings.planned.filter((x) => x.id !== pl.id) });
+  }
   async function onLogBill(b: Bill) {
     if (!window.confirm(`Log ${b.name} ${money(b.amount_cents)} as paid today?`)) return;
     await onAdd({ client_id: uuid(), kind: "out", amount_cents: b.amount_cents, category: b.category, note: b.name, occurred_at: new Date().toISOString() });
@@ -168,7 +176,7 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
       <main className="content">
         {loading ? <Skeleton /> :
           tab === "settings" ? <SettingsTab s={settings} setS={setSettings} entries={entries} balance={balance} onLogBill={onLogBill} onLogPlanned={onLogPlanned} /> :
-          tab === "log" ? <LogTab uid={uid} entries={entries} settings={settings} onLogBill={onLogBill} onLogPlanned={onLogPlanned} onAdd={onAdd} onDelete={onDelete} onEdit={onEdit}
+          tab === "log" ? <LogTab uid={uid} entries={entries} settings={settings} onLogBill={onLogBill} onLogPlanned={onLogPlanned} onPlan={onPlan} onDropPlanned={onDropPlanned} balance={balance} onAdd={onAdd} onDelete={onDelete} onEdit={onEdit}
             onImported={(saved) => { setEntries((xs) => [...saved, ...xs].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at))); flash(`Imported ${saved.length}`); }} /> :
           <Suspense fallback={<Skeleton />}>{tab === "reports" ? <ReportsTab entries={entries} pins={pins} setPins={setPins} /> :
           <AiTab entries={entries} pins={pins} togglePin={togglePin} />}</Suspense>}
@@ -187,9 +195,9 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
 }
 
 // ---------------------------------------------------------------- log
-function LogTab({ uid, entries, settings, onLogBill, onLogPlanned, onAdd, onDelete, onEdit, onImported }: { uid: string; entries: Entry[]; settings: AppSettings; onLogBill: (b: Bill) => Promise<void>; onLogPlanned: (p: Planned) => Promise<void>; onAdd: (e: Omit<Entry, "id">) => Promise<void>; onDelete: (e: Entry) => void; onEdit: (e: Entry, p: EntryPatch) => Promise<void>; onImported: (saved: Entry[]) => void }) {
+function LogTab({ uid, entries, settings, onLogBill, onLogPlanned, onPlan, onDropPlanned, balance, onAdd, onDelete, onEdit, onImported }: { uid: string; entries: Entry[]; settings: AppSettings; onLogBill: (b: Bill) => Promise<void>; onLogPlanned: (p: Planned) => Promise<void>; onPlan: (p: Planned) => Promise<void>; onDropPlanned: (p: Planned) => Promise<void>; balance: number; onAdd: (e: Omit<Entry, "id">) => Promise<void>; onDelete: (e: Entry) => void; onEdit: (e: Entry, p: EntryPatch) => Promise<void>; onImported: (saved: Entry[]) => void }) {
   const [importing, setImporting] = useState(false);
-  const [kind, setKind] = useState<Kind>("out");
+  const [kind, setKind] = useState<Kind | "plan">("out");
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState(OUT_CATEGORIES[0]);
   const [custom, setCustom] = useState("");
@@ -198,20 +206,26 @@ function LogTab({ uid, entries, settings, onLogBill, onLogPlanned, onAdd, onDele
   const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
   const [limit, setLimit] = useState(40);
 
-  const used = useMemo(() => [...new Set(entries.filter((e) => e.kind === kind).map((e) => e.category))], [entries, kind]);
-  const cats = useMemo(() => [...new Set([...(kind === "out" ? OUT_CATEGORIES : IN_CATEGORIES), ...used, ...(kind === "out" ? settings.rules.map((r) => r.category) : [])])], [kind, used, settings.rules]);
+  const ck: Kind = kind === "in" ? "in" : "out";
+  const used = useMemo(() => [...new Set(entries.filter((e) => e.kind === ck).map((e) => e.category))], [entries, ck]);
+  const cats = useMemo(() => [...new Set([...(ck === "out" ? OUT_CATEGORIES : IN_CATEGORIES), ...used, ...(ck === "out" ? settings.rules.map((r) => r.category) : [])])], [ck, used, settings.rules]);
   const [catTouched, setCatTouched] = useState(false);
   function onNote(v: string) {
     setNote(v);
-    if (kind === "out" && !catTouched) { const c = ruleCategory(v, settings.rules); if (c) setCategory(c); }
+    if (ck === "out" && !catTouched) { const c = ruleCategory(v, settings.rules); if (c) setCategory(c); }
   }
   async function quickAdd(q: QuickAdd) {
     try { await onAdd({ client_id: uuid(), kind: q.kind, amount_cents: q.amount_cents, category: q.category, note: q.note || null, occurred_at: new Date().toISOString() }); }
     catch (e) { setErr((e as Error).message); }
   }
-  const recentNotes = useMemo(() => [...new Set(entries.filter((e) => e.kind === kind && e.category === category && e.note).map((e) => e.note!))].slice(0, 4), [entries, kind, category]);
+  const recentNotes = useMemo(() => [...new Set(entries.filter((e) => e.kind === ck && e.category === category && e.note).map((e) => e.note!))].slice(0, 4), [entries, ck, category]);
 
-  function switchKind(k: Kind) { setKind(k); setCatTouched(false); setCategory((k === "out" ? OUT_CATEGORIES : IN_CATEGORIES)[0]); }
+  function switchKind(k: Kind | "plan") {
+    setKind(k); setCatTouched(false); setErr("");
+    if ((k === "in") !== (kind === "in")) setCategory((k === "in" ? IN_CATEGORIES : OUT_CATEGORIES)[0]);
+    const t = dayKey(new Date());
+    setDate(k === "plan" ? "" : (date && date <= t ? date : t));
+  }
 
   async function submit(ev: React.FormEvent) {
     ev.preventDefault(); setErr("");
@@ -221,6 +235,18 @@ function LogTab({ uid, entries, settings, onLogBill, onLogPlanned, onAdd, onDele
     const cat = (category === "__new" ? custom.trim() : category).slice(0, 40);
     if (!cat) { setErr("Name the new category."); return; }
     const now = new Date();
+    if (kind === "plan") {
+      const what = note.trim().slice(0, 60);
+      if (!what) { setErr("Say what it's for, e.g. School fees or Leo – gearbox."); return; }
+      if (date && date < dayKey(now)) { setErr("Pick today or a later date, or leave the date empty."); return; }
+      setBusy(true);
+      try {
+        await onPlan({ id: newId(), name: what, amount_cents: cents, category: cat, date: date || null });
+        setAmount(""); setNote(""); setCustom(""); setDate(""); setCatTouched(false); if (category === "__new") setCategory(cat);
+      } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+      return;
+    }
+    if (!date) { setErr("Pick the date it was spent."); return; }
     const when = date === dayKey(now) ? now : new Date(`${date}T12:00:00`);
     setBusy(true);
     try {
@@ -251,7 +277,8 @@ function LogTab({ uid, entries, settings, onLogBill, onLogPlanned, onAdd, onDele
           <ImportFlow uid={uid} entries={entries} onImported={onImported} onClose={() => setImporting(false)} />
         </Suspense>
       ) : (<>
-      <DueBills bills={settings.bills} planned={settings.planned} entries={entries} daysBefore={settings.bill_days_before} onLog={onLogBill} onLogPlanned={onLogPlanned} />
+      <ExpectedCard planned={settings.planned} balance={balance} onLog={onLogPlanned} onDrop={onDropPlanned} onAdd={() => { switchKind("plan"); document.getElementById("addform")?.scrollIntoView({ behavior: "smooth", block: "start" }); }} />
+      <DueBills bills={settings.bills} planned={[]} entries={entries} daysBefore={settings.bill_days_before} onLog={onLogBill} onLogPlanned={onLogPlanned} />
       {settings.quick.length > 0 && (
         <div className="quick" aria-label="Quick add">
           <p className="eyebrow">Quick add</p>
@@ -259,11 +286,13 @@ function LogTab({ uid, entries, settings, onLogBill, onLogPlanned, onAdd, onDele
         </div>
       )}
       <button className="btn ghost wide" onClick={() => setImporting(true)}>Import CSV</button>
-      <form className="card form add" onSubmit={submit}>
+      <form className="card form add" id="addform" onSubmit={submit}>
         <div className="seg" role="radiogroup" aria-label="Type">
           <button type="button" role="radio" aria-checked={kind === "out"} className={kind === "out" ? "on out" : ""} onClick={() => switchKind("out")}>Spent</button>
           <button type="button" role="radio" aria-checked={kind === "in"} className={kind === "in" ? "on in" : ""} onClick={() => switchKind("in")}>Cash in</button>
+          <button type="button" role="radio" aria-checked={kind === "plan"} className={kind === "plan" ? "on plan" : ""} onClick={() => switchKind("plan")}>Expected</button>
         </div>
+        {kind === "plan" && <p className="muted small">A cost that's coming but not paid yet. It doesn't touch your cash now; it goes on your forecast and report site until you tap Log it.</p>}
         <label className="amount"><span>$</span>
           <input inputMode="decimal" placeholder="0.00" aria-label="Amount in US dollars" value={amount} onChange={(e) => setAmount(e.target.value)} />
         </label>
@@ -273,12 +302,14 @@ function LogTab({ uid, entries, settings, onLogBill, onLogPlanned, onAdd, onDele
         </div>
         {category === "__new" && <input placeholder="Category name" value={custom} maxLength={40} onChange={(e) => setCustom(e.target.value)} />}
         <div className="noterow">
-          <input placeholder="Note (optional): what or where" value={note} maxLength={200} onChange={(e) => onNote(e.target.value)} list="notes" />
+          <input placeholder={kind === "plan" ? "What for?" : "Note (optional): what or where"} aria-label={kind === "plan" ? "What it's for" : "Note"} value={note} maxLength={200} onChange={(e) => onNote(e.target.value)} list="notes" />
           <datalist id="notes">{recentNotes.map((n) => <option key={n} value={n} />)}</datalist>
-          <input type="date" aria-label="Date" value={date} max={dayKey(new Date())} onChange={(e) => setDate(e.target.value)} />
+          {kind === "plan"
+            ? <input type="date" aria-label="Expected date (optional)" title="Expected date (leave empty if you don't know)" value={date} min={dayKey(new Date())} onChange={(e) => setDate(e.target.value)} />
+            : <input type="date" aria-label="Date" value={date} max={dayKey(new Date())} onChange={(e) => setDate(e.target.value)} />}
         </div>
         {err && <p className="error">{err}</p>}
-        <button className={`btn primary ${kind}`} disabled={busy}>{busy ? "Saving…" : kind === "out" ? "Log spending" : "Add cash in"}</button>
+        <button className={`btn primary ${kind}`} disabled={busy}>{busy ? "Saving…" : kind === "out" ? "Log spending" : kind === "in" ? "Add cash in" : "Add expected cost"}</button>
       </form>
       </>)}
 
