@@ -12,6 +12,8 @@ import { demoEntries } from "./lib/demo";
 import { type AppSettings, type Bill, type Planned, type QuickAdd, cachedSettings, loadSettings, saveSettings, monthSpentBy, everydayToday, ruleCategory, monthKey, newId } from "./lib/settings";
 import { reschedule } from "./lib/reminders";
 import { SettingsTab, DueBills, DailyBar, ExpectedCard } from "./components/SettingsTab";
+import { signUp, sendReset, setNewPassword, signOutSafely, MIN_PASSWORD } from "./lib/account";
+import { purgeLocal } from "./lib/localdata";
 // Charts load only when Reports or AI is opened, so logging a spend stays fast on 3G.
 const ChartCard = lazy(() => import("./components/ChartCard").then((m) => ({ default: m.ChartCard })));
 const ImportFlow = lazy(() => import("./components/ImportFlow").then((m) => ({ default: m.ImportFlow })));
@@ -21,37 +23,79 @@ type Tab = "log" | "reports" | "ai" | "settings";
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [ready, setReady] = useState(false);
+  const [recovery, setRecovery] = useState(false);
   useEffect(() => {
     if (DEMO) { setSession({ user: { id: "demo", email: "demo@zdep" } } as unknown as Session); setReady(true); return; }
     supabase.auth.getSession().then(({ data }) => { setSession(data.session); setReady(true); });
-    const { data } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
+    const { data } = supabase.auth.onAuthStateChange((event, s) => { if (event === "PASSWORD_RECOVERY") setRecovery(true); setSession(s); });
     return () => data.subscription.unsubscribe();
   }, []);
   if (!ready) return <div className="boot" />;
+  if (recovery && session) return <NewPassword onDone={() => setRecovery(false)} />;
   return session ? <Tracker uid={session.user.id} email={session.user.email ?? ""} /> : <SignIn />;
 }
 
-// ---------------------------------------------------------------- sign in
+// ---------------------------------------------------------------- sign in / create account / reset
+type AuthMode = "in" | "up" | "reset";
 function SignIn() {
-  const [email, setEmail] = useState(""); const [pw, setPw] = useState("");
-  const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
+  const [mode, setMode] = useState<AuthMode>("in");
+  const [email, setEmail] = useState(""); const [pw, setPw] = useState(""); const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState(""); const [note, setNote] = useState("");
+  const go = (m: AuthMode) => { setMode(m); setErr(""); setNote(""); };
   async function submit(e: React.FormEvent) {
-    e.preventDefault(); setBusy(true); setErr("");
-    const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password: pw });
-    if (error) setErr(error.message === "Invalid login credentials" ? "That email and password don't match a ZDEP account." : error.message);
+    e.preventDefault(); setBusy(true); setErr(""); setNote("");
+    try {
+      if (mode === "in") {
+        const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password: pw });
+        if (error) throw new Error(error.message === "Invalid login credentials" ? "That email and password don't match an account." : error.message);
+      } else if (mode === "up") {
+        if (pw.length < MIN_PASSWORD) throw new Error(`Use a password of at least ${MIN_PASSWORD} characters.`);
+        await signUp(email, pw, code);
+      } else {
+        await sendReset(email);
+        setNote("If that email has an account, a reset link is on its way. Open it on a phone or computer with internet.");
+      }
+    } catch (x) { setErr(x instanceof Error ? x.message : "Something went wrong. Try again."); }
     setBusy(false);
   }
   return (
     <main className="signin">
       <div className="brand"><Logo /> <span>ZDEP Cash</span></div>
       <h1>Know where your cash goes.</h1>
-      <p className="muted">Log what you spend from your pocket, see the pattern, and let AI draw the charts you ask for.</p>
+      <p className="muted">Log what you spend from your pocket, see the pattern, and let AI draw the charts you ask for. Your account and your cash log are yours alone.</p>
       <form className="card form" onSubmit={submit}>
+        <h3>{mode === "in" ? "Sign in" : mode === "up" ? "Create your account" : "Reset your password"}</h3>
         <label>Email<input type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label>
-        <label>Password<input type="password" autoComplete="current-password" required value={pw} onChange={(e) => setPw(e.target.value)} /></label>
-        {err && <p className="error">{err}</p>}
-        <button className="btn primary" disabled={busy}>{busy ? "Signing in…" : "Sign in with ZDEP"}</button>
-        <p className="muted small">Uses your ZDEP account. No account yet? <a href="https://cosmic-build-buddy.vercel.app/auth" target="_blank" rel="noreferrer">Create one on ZDEP</a>.</p>
+        {mode !== "reset" && <label>Password<input type="password" autoComplete={mode === "up" ? "new-password" : "current-password"} required minLength={mode === "up" ? MIN_PASSWORD : undefined} value={pw} onChange={(e) => setPw(e.target.value)} /></label>}
+        {mode === "up" && <label>Invite code<input autoCapitalize="characters" autoComplete="off" placeholder="XXXX-XXXX-XXXX" required value={code} onChange={(e) => setCode(e.target.value)} /></label>}
+        {err && <p className="error" role="alert">{err}</p>}
+        {note && <p className="muted small" role="status">{note}</p>}
+        <button className="btn primary" disabled={busy}>{busy ? "Please wait…" : mode === "in" ? "Sign in" : mode === "up" ? "Create account" : "Send reset link"}</button>
+        {mode === "in" && <p className="muted small"><button type="button" className="link small" onClick={() => go("reset")}>Forgot password?</button> · <button type="button" className="link small" onClick={() => go("up")}>Create an account</button></p>}
+        {mode !== "in" && <p className="muted small"><button type="button" className="link small" onClick={() => go("in")}>Back to sign in</button></p>}
+        {mode === "up" && <p className="muted small">New accounts need an invite code from the person who runs ZDEP Cash. Already on ZDEP? Sign in with that account.</p>}
+      </form>
+    </main>
+  );
+}
+
+function NewPassword({ onDone }: { onDone: () => void }) {
+  const [pw, setPw] = useState(""); const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
+  async function submit(e: React.FormEvent) {
+    e.preventDefault(); setErr("");
+    if (pw.length < MIN_PASSWORD) { setErr(`Use a password of at least ${MIN_PASSWORD} characters.`); return; }
+    setBusy(true);
+    try { await setNewPassword(pw); onDone(); } catch (x) { setErr(x instanceof Error ? x.message : "Could not save the password."); }
+    setBusy(false);
+  }
+  return (
+    <main className="signin">
+      <div className="brand"><Logo /> <span>ZDEP Cash</span></div>
+      <h1>Choose a new password</h1>
+      <form className="card form" onSubmit={submit}>
+        <label>New password<input type="password" autoComplete="new-password" required minLength={MIN_PASSWORD} value={pw} onChange={(e) => setPw(e.target.value)} /></label>
+        {err && <p className="error" role="alert">{err}</p>}
+        <button className="btn primary" disabled={busy}>{busy ? "Saving…" : "Save password"}</button>
       </form>
     </main>
   );
@@ -64,6 +108,7 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
   const [loadErr, setLoadErr] = useState("");
   const [tab, setTab] = useState<Tab>("log");
   const [toast, setToast] = useState("");
+  useEffect(() => { if (!DEMO) purgeLocal(localStorage, uid); }, [uid]);
   const pinsKey = `zdep-cash-pins:${uid}`;
   const [pins, setPins] = useState<ChartSpec[]>(() => { try { return JSON.parse(localStorage.getItem(pinsKey) ?? "[]"); } catch { return []; } });
   useEffect(() => { try { localStorage.setItem(pinsKey, JSON.stringify(pins)); } catch { /* ignore */ } }, [pins, pinsKey]);
@@ -160,7 +205,7 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
     <div className="shell">
       <header className="top">
         <div className="brand"><Logo /> <span>ZDEP Cash</span>{DEMO && <span className="tag warn">Demo data</span>}</div>
-        <button className="link small" onClick={() => !DEMO && supabase.auth.signOut()} title={email}>Sign out</button>
+        <button className="link small" onClick={() => !DEMO && signOutSafely(uid)} title={email}>Sign out</button>
       </header>
 
       <section className="hero">
@@ -175,7 +220,7 @@ function Tracker({ uid, email }: { uid: string; email: string }) {
 
       <main className="content">
         {loading ? <Skeleton /> :
-          tab === "settings" ? <SettingsTab s={settings} setS={setSettings} entries={entries} balance={balance} onLogBill={onLogBill} onLogPlanned={onLogPlanned} /> :
+          tab === "settings" ? <SettingsTab s={settings} setS={setSettings} entries={entries} balance={balance} onLogBill={onLogBill} onLogPlanned={onLogPlanned} email={email} /> :
           tab === "log" ? <LogTab uid={uid} entries={entries} settings={settings} onLogBill={onLogBill} onLogPlanned={onLogPlanned} onPlan={onPlan} onDropPlanned={onDropPlanned} balance={balance} onAdd={onAdd} onDelete={onDelete} onEdit={onEdit}
             onImported={(saved) => { setEntries((xs) => [...saved, ...xs].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at))); flash(`Imported ${saved.length}`); }} /> :
           <Suspense fallback={<Skeleton />}>{tab === "reports" ? <ReportsTab entries={entries} pins={pins} setPins={setPins} /> :

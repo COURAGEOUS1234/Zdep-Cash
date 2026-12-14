@@ -56,6 +56,14 @@ export async function reschedule(s: AppSettings, entries: Entry[]): Promise<void
   } catch (e) { console.warn("reminders", e); }
 }
 
+export async function cancelReminders(): Promise<void> {
+  if (!canNotify()) return;
+  try {
+    const pending = await LocalNotifications.getPending();
+    if (pending.notifications.length) await LocalNotifications.cancel({ notifications: pending.notifications.map((n) => ({ id: n.id })) });
+  } catch (e) { console.warn("reminders", e); }
+}
+
 export async function testNotification(): Promise<void> {
   if (!(await askPermission())) throw new Error("Notifications are turned off for ZDEP Cash. Turn them on in your phone's settings.");
   await LocalNotifications.schedule({ notifications: [{ id: 999, title: "ZDEP Cash reminders are on", body: "This is what a reminder looks like.", schedule: { at: new Date(Date.now() + 3000), allowWhileIdle: true } }] });

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { type Entry, OUT_CATEGORIES, IN_CATEGORIES } from "../lib/data";
 import { money } from "../lib/analytics";
+import { AccountCard, AdminCard } from "./AccountCards";
 import { type AppSettings, type Bill, type Planned, type QuickAdd, type Rule, type Horizon, billPaid, daysUntil, monthSpentBy, newId, forecast, everydayPace } from "../lib/settings";
 import { dayKey } from "../lib/analytics";
 import { askPermission, testNotification, canNotify } from "../lib/reminders";
@@ -68,7 +69,7 @@ export function ExpectedCard({ planned, balance, onLog, onDrop, onAdd }: { plann
 }
 
 // ------------------------------------------------------------ settings tab
-export function SettingsTab({ s, setS, entries, balance, onLogBill, onLogPlanned }: { s: AppSettings; setS: (n: AppSettings) => void; entries: Entry[]; balance: number; onLogBill: (b: Bill) => void; onLogPlanned: (p: Planned) => void }) {
+export function SettingsTab({ s, setS, entries, balance, onLogBill, onLogPlanned, email }: { email: string; s: AppSettings; setS: (n: AppSettings) => void; entries: Entry[]; balance: number; onLogBill: (b: Bill) => void; onLogPlanned: (p: Planned) => void }) {
   const cats = useMemo(() => [...new Set([...OUT_CATEGORIES, ...entries.filter((e) => e.kind === "out").map((e) => e.category), ...Object.keys(s.budgets)])].sort(), [entries, s.budgets]);
   const spent = useMemo(() => monthSpentBy(entries), [entries]);
   return (
@@ -92,6 +93,8 @@ export function SettingsTab({ s, setS, entries, balance, onLogBill, onLogPlanned
       <QuickButtons s={s} setS={setS} />
       <Rules s={s} setS={setS} />
       <Reminders s={s} setS={setS} />
+      <AccountCard email={email} entries={entries} />
+      <AdminCard />
     </>
   );
 }

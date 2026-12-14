@@ -6,7 +6,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "esbuild tests/csv.test.ts --bundle --platform=node --outfile=node_modules/.tmp/csv.test.js --log-level=error && node node_modules/.tmp/csv.test.js"
+    "test": "esbuild tests/csv.test.ts --bundle --platform=node --outfile=node_modules/.tmp/csv.test.js --log-level=error && node node_modules/.tmp/csv.test.js && esbuild tests/account.test.ts --bundle --platform=node --outfile=node_modules/.tmp/account.test.js --log-level=error && node node_modules/.tmp/account.test.js"
   },
   "dependencies": {
     "@capacitor/android": "^7.6.11",
